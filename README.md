@@ -96,6 +96,7 @@ Copy `.env.example` to `.env` and adjust:
 | `OLLAMA_HOST`  | Ollama server address                       | `http://localhost:11434` |
 | `OLLAMA_MODEL` | Default model for the agents                | `qwen3:4b`               |
 | `PORT`         | Web UI port                                 | `8765`                   |
+| `SALON_FOLDERS` | Extra folders the agents can access (`:`-separated, `;` on Windows) | `~/Downloads` |
 
 The model can be changed at any time in the UI settings.
 
@@ -110,6 +111,11 @@ The model can be changed at any time in the UI settings.
 - **Memory** (`num_ctx`): the discussion is **compacted automatically** when it
   nears the limit (the model writes a summary so it doesn't lose track).
 - Sessions are **saved** and can be reloaded.
+
+- **Shared folders**: besides their workspace, the agents can read and write files in the
+  folders you list here (one per line, `~/Downloads` by default).
+- **Private workshop**: what you write in an agent's workshop is a 1:1 request — only that agent
+  answers, the other one stays out of it.
 
 Files created by the agents live in `logs/room/workspace/` (ignored by git).
 

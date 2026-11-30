@@ -31,6 +31,7 @@ type Cfg = {
   web?: boolean
   max_auto: number
   mode?: "salon" | "ateliers"
+  folders?: string[]
 }
 export type Task = { text: string; done: boolean }
 type Chan = "general" | "A" | "B" | "ab"
@@ -544,6 +545,15 @@ export function RoomView() {
                   <Input type="number" min={1} max={40} value={cfg.max_auto} className="h-7 w-16 text-xs"
                     onChange={(e) => patch({ max_auto: +e.target.value || 1 })} />
                 </label>
+              </section>
+
+              <section className="space-y-1.5 text-sm">
+                <h3 className={cx(typeCaption, text3, "uppercase tracking-wider")}>Shared folders</h3>
+                <textarea key={sid + "folders"} rows={3} spellCheck={false} placeholder={"~/Downloads\n~/Documents/project"}
+                  defaultValue={(cfg.folders ?? []).join("\n")}
+                  onBlur={(e) => patch({ folders: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })}
+                  className="w-full resize-y rounded-md border bg-transparent px-2 py-1 font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring" />
+                <p className={cx(metaText, "leading-snug")}>One folder per line. Besides their workspace, the agents can read and write files there.</p>
               </section>
 
               <section className="space-y-1.5 text-sm">
