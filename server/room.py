@@ -46,6 +46,7 @@ messages, and don't copy the "channel · name:" format.
 
 You have real tools: a bash shell on the machine (working folder: {ws}), file reading and
 writing, web search and web page reading. Use them when they help.
+{folders}
 DO NOT ANNOUNCE that you are going to use a tool: call it directly, now, in this turn.
 "I'm going to use web_fetch" is useless; run web_fetch right away, then comment on the result.
 For multi-step work, keep your task list with the `plan` tool.
@@ -94,6 +95,7 @@ To talk to {chef} in public → `send` "general". {chef} can't see the thread un
 
 You have real tools: bash shell (folder: {ws}), file reading/writing, web search and
 web reading. Use them YOURSELF in your workshop. Don't announce an action, run it right away.
+{folders}
 Keep your task list with `plan`.
 
 Collaboration (crucial):
@@ -106,6 +108,8 @@ Collaboration (crucial):
 - Speak only for yourself, never on behalf of {chef} or {other}.
 Reply in the language {chef} writes in.
 
+When {chef} talks to you in your workshop, it is a private request for YOU: answer it yourself, in your
+workshop. Don't pull {other} in unless {chef} asks you to.
 When {chef} talks to you (in your workshop or in #general), you MUST answer them — never [silence].
 Use [silence] ONLY if nobody talked to you AND you have no action and nothing to send to {other}.
 At the very start of a goal, [silence] is forbidden: take your part and contact {other}.
@@ -117,10 +121,10 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"cmd": {"type": "string", "description": "the command"}},
                        "required": ["cmd"]}}},
     {"type": "function", "function": {
-        "name": "read_file", "description": "Reads a file from the working folder.",
+        "name": "read_file", "description": "Reads a file from the working folder or one of the extra folders the boss shared (absolute path or ~/…).",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}},
     {"type": "function", "function": {
-        "name": "write_file", "description": "Writes (overwrites) a file in the working folder.",
+        "name": "write_file", "description": "Writes (overwrites) a file in the working folder or one of the extra folders the boss shared (absolute path or ~/…).",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
                        "required": ["path", "content"]}}},
     {"type": "function", "function": {
@@ -145,6 +149,15 @@ LEAK_START = re.compile(r"\s*(<think>|okay\b|ok,|alright|let me|let's|first,|hmm
 GATED = {"bash", "write_file"}  # require the boss's approval when "approve" is enabled
 
 
+def _default_folders() -> list[str]:
+    # Extra folders the agents may read/write besides their workspace.
+    # SALON_FOLDERS (separated by os.pathsep: ":" on macOS/Linux, ";" on Windows) overrides the default.
+    env = os.environ.get("SALON_FOLDERS")
+    if env is not None:
+        return [f.strip() for f in env.split(os.pathsep) if f.strip()]
+    return ["~/Downloads"]
+
+
 def _default_model() -> str:
     # Default model: the OLLAMA_MODEL environment variable if set,
     # otherwise a small, common model. Anyone can change it in the UI
@@ -166,6 +179,7 @@ class Room:
             "keep_alive": "2m",  # Ollama frees RAM ~2 min after the last turn
             "web": True,         # web_search / web_fetch tools available
             "summaries": True,   # one-line summary of each thought (small model call)
+            "folders": _default_folders(),  # extra folders the agents can access (besides the workspace)
         }
         self.subs: set[asyncio.Queue] = set()
         self.approvals: dict[str, asyncio.Future] = {}
@@ -190,6 +204,7 @@ class Room:
         self.summary: dict[str, str] = {"A": "", "B": ""}           # compacted summary of the older history
         self.compacted: dict[str, int] = {"A": 0, "B": 0}           # number of hist messages already folded into the summary
         self.pending: list[str] = []                                # agents guaranteed a turn (#general broadcast)
+        self.focus: str | None = None                               # workshops: the boss is talking 1:1 with this agent
         WORKSPACE.mkdir(parents=True, exist_ok=True)
 
     def name(self, who: str) -> str:
@@ -200,14 +215,19 @@ class Room:
         ctx = (self.cfg["agents"][who].get("context") or "").strip()
         ctx = f"\n\nContext given by {self.cfg['chef']}:\n{ctx}" if ctx else ""
         tpl = SYSTEM_ATELIERS if self.cfg.get("mode") == "ateliers" else SYSTEM
-        return tpl.format(me=self.name(who), other=self.name(other), chef=self.cfg["chef"], ws=str(WORKSPACE), ctx=ctx)
+        extra = [str(r) for r in _roots(self.cfg)[1:]]
+        folders = ("You can also read and write files in these folders the boss shared with you (use absolute paths, "
+                   "or `cd` there in bash): " + ", ".join(extra) + ".") if extra else ""
+        return tpl.format(me=self.name(who), other=self.name(other), chef=self.cfg["chef"], ws=str(WORKSPACE),
+                          folders=folders, ctx=ctx)
 
     @property
     def ateliers(self) -> bool:
         return self.cfg.get("mode") == "ateliers"
 
     def snapshot(self) -> dict:
-        return {"sid": self.sid, "cfg": self.cfg, "running": self.running, "workspace": str(WORKSPACE)}
+        return {"sid": self.sid, "cfg": self.cfg, "running": self.running, "workspace": str(WORKSPACE),
+                "folders": [str(r) for r in _roots(self.cfg)[1:]]}
 
     @property
     def running(self) -> bool:
@@ -279,6 +299,9 @@ class Room:
             if k == "agents":
                 for who, a in v.items():
                     self.cfg["agents"][who].update({kk: vv for kk, vv in a.items() if kk in ("name", "model", "think", "context")})
+            elif k == "folders":
+                items = v.splitlines() if isinstance(v, str) else (v or [])
+                self.cfg["folders"] = [str(f).strip() for f in items if str(f).strip()]
             elif k in self.cfg or k == "web":
                 self.cfg[k] = v
         if mode_change and self.channel:
@@ -348,6 +371,10 @@ class Room:
         edited = self.channel.pop()                # the edited message becomes "the new incoming one" again
         self._rebuild_hist()
         self.channel.append(edited)
+        if self.ateliers and edited["author"] == "chef":
+            ch = edited.get("ch")
+            self.focus = ch if ch in ("A", "B") else None
+            self.pending = [ch] if ch in ("A", "B") else ["A", "B"]
         self.save()
         self.emit({"type": "reset", "sid": self.sid}, persist=False)  # the client reloads the truncated thread
         self.budget = self.cfg["max_auto"]
@@ -382,6 +409,8 @@ class Room:
             # to None → #general (broadcast); to "A"/"B" → that agent's workshop.
             self._post("chef", text, ch=(to if to in ("A", "B") else "general"))
             self.pending = ["A", "B"] if to not in ("A", "B") else [to]  # guarantee each one a turn
+            # A message in an agent's workshop is a private 1:1: only that agent works on it.
+            self.focus = to if to in ("A", "B") else None
         else:
             self._post("chef", text, to=to)
         # Full budget: the agents stop on their own (DM to the boss, [silence] x2), not by message length.
@@ -391,6 +420,7 @@ class Room:
 
     def nudge(self, who: str) -> None:
         """The boss asks an agent to speak now (without a message)."""
+        self.focus = None
         self.budget = max(self.budget, 1)
         if not self.running:
             self.task = asyncio.create_task(self._loop(first=who))
@@ -420,6 +450,13 @@ class Room:
         return "A"
 
     def _next_ateliers(self, last: dict | None, last_agent: str | None) -> str | None:
+        if self.focus:
+            # Private request in a workshop: the owner answers, then we wait for the boss.
+            # The other agent stays out of it (it will see any thread message on its next turn).
+            if self.pending:
+                self.pending.clear()
+                return self.focus
+            return None
         while self.pending:                       # a goal was just given: each one takes a turn
             who = self.pending.pop(0)
             if who != last_agent or not self.pending:
@@ -825,16 +862,19 @@ class Room:
     async def _run_tool(self, name: str, a: dict) -> str:
         if name == "bash":
             return await _bash(str(a.get("cmd", "")))
-        if name == "read_file":
-            p = _ws_path(a.get("path", ""))
-            return p.read_text(errors="replace")[:6000] if p else "(path outside the working folder)"
-        if name == "write_file":
-            p = _ws_path(a.get("path", ""))
+        if name in ("read_file", "write_file"):
+            p = _ws_path(a.get("path", ""), self.cfg)
             if not p:
-                return "(path outside the working folder)"
+                allowed = ", ".join(str(r) for r in _roots(self.cfg))
+                return (f"(path outside the allowed folders: {allowed}. "
+                        f"{self.cfg['chef']} can share more folders in the settings.)")
+            if name == "read_file":
+                if p.is_dir():
+                    return "\n".join(sorted(x.name + ("/" if x.is_dir() else "") for x in p.iterdir()))[:6000] or "(empty folder)"
+                return p.read_text(errors="replace")[:6000]
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(str(a.get("content", "")))
-            return f"written: {p.relative_to(WORKSPACE)} ({p.stat().st_size} B)"
+            return f"written: {p} ({p.stat().st_size} B)"
         if name in ("web_search", "web_fetch"):
             from eval_live.harness import web_fetch, web_search
             fn = web_search if name == "web_search" else web_fetch
@@ -852,11 +892,24 @@ def _split_think(think: str, content: str, calls: list) -> tuple[str, str, list]
     return think, content, calls
 
 
-def _ws_path(p: str) -> Path | None:
-    base = WORKSPACE.resolve()
-    q = Path(p)
-    q = (q if q.is_absolute() else base / q).resolve()
-    return q if q == base or base in q.parents else None
+def _roots(cfg: dict) -> list[Path]:
+    """Folders the file tools may touch: the workspace first, then the extra folders shared by the boss."""
+    roots = [WORKSPACE.resolve()]
+    for f in cfg.get("folders") or []:
+        try:
+            r = Path(os.path.expandvars(str(f))).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if r.is_dir() and r not in roots:
+            roots.append(r)
+    return roots
+
+
+def _ws_path(p: str, cfg: dict) -> Path | None:
+    roots = _roots(cfg)
+    q = Path(os.path.expandvars(str(p))).expanduser()
+    q = (q if q.is_absolute() else roots[0] / q).resolve()
+    return q if any(q == r or r in q.parents for r in roots) else None
 
 
 async def _bash(cmd: str, timeout: int = 60) -> str:
